@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 from fakes import Clock, FakeTransport, always, by_proxy, failure, hot_pool, media_page, page, state_of
 
-from trashcan_parser.adapters.pixeldrain import PixeldrainAdapter
+from trashcan_parser.adapters.hosts import PIXELDRAIN
 from trashcan_parser.adapters.registry import Registry
 from trashcan_parser.adapters.slap import SlapAdapter
 from trashcan_parser.core.models import Response, ResolveResult, Status
@@ -165,7 +165,7 @@ async def test_shortener_hands_its_target_to_the_host_adapter():
     """Шортнер → цель на pixeldrain: медиа даёт адаптер pixeldrain, вердикт приписан исходной ссылке."""
     registry = Registry(SlapAdapter())
     registry.add(ShortenerAdapter(), "short.test")
-    registry.add(PixeldrainAdapter(), "pixeldrain.com")
+    registry.add(PIXELDRAIN, "pixeldrain.com")
     resolver, transport = make_resolver(
         hot_pool(1), lambda proxy, url: page(url, "click to continue") if "short.test" in url else page(url, PD_INFO), registry=registry
     )
@@ -184,7 +184,7 @@ async def test_redirect_chain_landing_on_known_host_uses_its_adapter():
     resolver, transport = make_resolver(
         hot_pool(1), lambda proxy, url: Response(url=url, status=302, location=PD_FILE) if "short.test" in url else page(url, PD_INFO)
     )
-    resolver._registry.add(PixeldrainAdapter(), "pixeldrain.com")
+    resolver._registry.add(PIXELDRAIN, "pixeldrain.com")
 
     result = await resolver.resolve("https://short.test/x2")
 

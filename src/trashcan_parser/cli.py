@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from itertools import islice
 from pathlib import Path
 
-from trashcan_parser.adapters.pixeldrain import PixeldrainAdapter
+from trashcan_parser.adapters.hosts import HOSTS
 from trashcan_parser.adapters.registry import Registry
 from trashcan_parser.adapters.slap import SlapAdapter
 from trashcan_parser.core.config import Settings
@@ -30,9 +30,10 @@ logger = logging.getLogger("trashcan")
 
 
 def build_registry() -> Registry:
-    """Хостовые адаптеры — по файлу на хост. Незнакомый хост — slap-mode."""
+    """Хосты — из таблицы правил (adapters/hosts.py). Незнакомый хост — slap-mode."""
     registry = Registry(fallback=SlapAdapter())
-    registry.add(PixeldrainAdapter(), "pixeldrain.com")
+    for adapter in HOSTS:
+        registry.add(adapter, *adapter.hosts)
     return registry
 
 
@@ -107,7 +108,7 @@ async def cmd_check(settings: Settings, args: argparse.Namespace) -> int:
     transport = Transport(settings.http)
     # Кассета VCR: ответы этого запуска лягут в файл, тесты будут воспроизводить их без сети.
     cassette = new_cassette() if args.record_cassette else None
-    http = VcrTransport(transport, cassette) if cassette is not None else transport
+    http = VcrTransport(transport, cassette, skip=frozenset(settings.proxy.probe_urls)) if cassette is not None else transport
     service = None
     try:
         pool, service = await start_proxy_pool(settings, http, direct=args.direct)

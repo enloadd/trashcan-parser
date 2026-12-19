@@ -56,9 +56,12 @@ class Cassette:
         )
 
     def record(self, method: str, url: str, data: Any, resp: Response) -> None:
-        """Только успешные ответы (сбои прокси — не материал тестов) и по одному на запрос."""
+        """В кассету — только окончательные ответы: сбои транспорта и то, что движок повторит другим
+        прокси (403/429/5xx — щиты и лимиты), материалом теста не являются. По одной записи на запрос."""
         key = _body_key(data)
-        if not resp.ok or self._index_of(method, url, key) is not None:
+        if not resp.ok or (resp.status >= 400 and resp.status not in (404, 410)):
+            return
+        if self._index_of(method, url, key) is not None:
             return
         text = resp.text if resp.mime.startswith(TEXT_TYPES) or not resp.mime else None
         response: dict[str, Any] = {
@@ -67,6 +70,10 @@ class Cassette:
             "location": resp.location,
             "truncated": resp.truncated,
         }
+        if resp.disposition is not None:
+            response["disposition"] = resp.disposition
+        if resp.length is not None:
+            response["length"] = resp.length
         if text is not None:
             response["body"] = text
         elif resp.body:
@@ -94,6 +101,8 @@ class Cassette:
             body=raw,
             truncated=rec.get("truncated", False),
             is_media=content_type.startswith(("image/", "video/")),
+            disposition=rec.get("disposition"),
+            length=rec.get("length"),
             total_ms=1.0,
         )
 
@@ -117,14 +126,15 @@ class VcrTransport:
     """Транспорт с кассетой. inner задан — запись (пропускает через настоящий транспорт и запоминает);
     inner=None — воспроизведение без сети.
 
-    armed: писать ли в кассету. По умолчанию при записи выключено — CLI включает после прогрева пула,
-    чтобы пробы health-checker не попали в кассету.
+    armed: писать ли в кассету. По умолчанию при записи выключено — CLI включает после прогрева пула.
+    skip: адреса, которые в кассету не попадают никогда (пробы health-checker ходят и после прогрева).
     """
 
-    def __init__(self, inner: Transport | None, cassette: Cassette, *, armed: bool | None = None) -> None:
+    def __init__(self, inner: Transport | None, cassette: Cassette, *, armed: bool | None = None, skip: frozenset[str] = frozenset()) -> None:
         self._inner = inner
         self._cassette = cassette
         self.armed = (inner is None) if armed is None else armed
+        self._skip = skip
 
     async def fetch(
         self,
@@ -142,7 +152,7 @@ class VcrTransport:
         resp = await self._inner.fetch(
             proxy, url, max_bytes=max_bytes, timeout_s=timeout_s, method=method, data=data, headers=headers
         )
-        if self.armed:
+        if self.armed and url not in self._skip:
             self._cassette.record(method, url, data, resp)
         return resp
 

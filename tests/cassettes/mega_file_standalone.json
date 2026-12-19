@@ -1,0 +1,20 @@
+{
+ "recorded_at": 1797712496.1939332,
+ "interactions": [
+  {
+   "request": {
+    "method": "POST",
+    "url": "https://g.api.mega.co.nz/cs?id=0&n=N2k2XRaA&v=3",
+    "body": "[{\"a\": \"g\", \"g\": 1, \"n\": \"N2k2XRaA\", \"p\": \"bS9iudrjiULmMaGbBKErsYosELbnU22b8Zj213Ti1nE\"}]"
+   },
+   "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "location": null,
+    "truncated": false,
+    "length": 4,
+    "body": "[-2]"
+   }
+  }
+ ]
+}

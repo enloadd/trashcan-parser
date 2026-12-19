@@ -13,6 +13,7 @@ dependencies = [
     "pydantic>=2.10",
     "pydantic-settings>=2.7",
     "selectolax>=1.0",  # разбор HTML (og-теги, формы); с 1.0 бэкенд Modest выпилен — используется lexbor
+    "cryptography>=44",  # AES для MEGA: ключи узлов и имена файлов шифрованы
     "redis>=5.0",  # зеркало пула для нескольких нод; импортируется только при заданном proxy.redis_url
     "uvloop>=0.21; sys_platform != 'win32'",
 ]

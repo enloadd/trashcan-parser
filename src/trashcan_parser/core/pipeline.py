@@ -305,6 +305,7 @@ class Pipeline:
         while True:
             await asyncio.sleep(self._progress_interval)
             stats = self._stats
+            stats.finish()  # иначе elapsed_s ещё ноль с начала прогона и скорости получаются астрономические
             logger.info(
                 "прогресс: обработано %d (%.0f url/min, %.0f req/min), в очереди %d, статусы %s",
                 stats.resolved, stats.url_min, stats.req_min, self._in.qsize(), dict(stats.statuses)

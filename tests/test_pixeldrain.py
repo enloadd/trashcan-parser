@@ -5,7 +5,7 @@ import json
 
 from fakes import FakeTransport, hot_pool, page
 
-from trashcan_parser.adapters.pixeldrain import PixeldrainAdapter
+from trashcan_parser.adapters.hosts import PIXELDRAIN
 from trashcan_parser.adapters.registry import Registry
 from trashcan_parser.adapters.slap import SlapAdapter
 from trashcan_parser.core.dedupe import BloomFilter
@@ -26,7 +26,7 @@ def make_ctx(cassette) -> ResolveContext:
 async def test_image_file_gives_direct_link_with_type_and_name(cassette):
     ctx = make_ctx(cassette("pixeldrain_file_image"))
 
-    result = await PixeldrainAdapter().resolve(ctx, "https://pixeldrain.com/u/dt92pNgf")
+    result = await PIXELDRAIN.resolve(ctx, "https://pixeldrain.com/u/dt92pNgf")
 
     assert result.status is Status.OK and result.final_url == "https://pixeldrain.com/u/dt92pNgf"
     assert [(link.url, link.content_type, link.file_name) for link in result.media] == [
@@ -38,7 +38,7 @@ async def test_image_file_gives_direct_link_with_type_and_name(cassette):
 async def test_bare_file_link_is_the_same_file(cassette):
     ctx = make_ctx(cassette("pixeldrain_file_image"))
 
-    result = await PixeldrainAdapter().resolve(ctx, "https://pixeldrain.com/dt92pNgf")
+    result = await PIXELDRAIN.resolve(ctx, "https://pixeldrain.com/dt92pNgf")
 
     assert result.status is Status.OK and result.media[0].file_name == "image.png"
 
@@ -47,7 +47,7 @@ async def test_non_media_file_is_no_media(cassette):
     """Аудио и архивы не тянем: приоритет проекта — фото/видео."""
     ctx = make_ctx(cassette("pixeldrain_file_not_media"))
 
-    result = await PixeldrainAdapter().resolve(ctx, "https://pixeldrain.com/u/r3bqXm93")
+    result = await PIXELDRAIN.resolve(ctx, "https://pixeldrain.com/u/r3bqXm93")
 
     assert (result.status, result.media) == (Status.NO_MEDIA, [])
 
@@ -55,7 +55,7 @@ async def test_non_media_file_is_no_media(cassette):
 async def test_missing_file_is_dead(cassette):
     ctx = make_ctx(cassette("pixeldrain_file_missing"))
 
-    result = await PixeldrainAdapter().resolve(ctx, "https://pixeldrain.com/u/RPRps44z")
+    result = await PIXELDRAIN.resolve(ctx, "https://pixeldrain.com/u/RPRps44z")
 
     assert (result.status, result.error) == (Status.DEAD, "not_found")
 
@@ -64,7 +64,7 @@ async def test_list_without_media_files_is_no_media(cassette):
     """Реальный список (сингл группы): mp3 и rar — медиа нет, и за ним мы не ходим."""
     ctx = make_ctx(cassette("pixeldrain_list_audio"))
 
-    result = await PixeldrainAdapter().resolve(ctx, "https://pixeldrain.com/l/siraykwZ")
+    result = await PIXELDRAIN.resolve(ctx, "https://pixeldrain.com/l/siraykwZ")
 
     assert result.status is Status.NO_MEDIA
     assert [hop.url for hop in ctx.hops] == [f"{API}/list/siraykwZ"]  # один запрос на весь список, не по файлу
@@ -73,7 +73,7 @@ async def test_list_without_media_files_is_no_media(cassette):
 async def test_missing_list_is_dead(cassette):
     ctx = make_ctx(cassette("pixeldrain_list_missing"))
 
-    result = await PixeldrainAdapter().resolve(ctx, "https://pixeldrain.com/l/Ad8AzxtV")
+    result = await PIXELDRAIN.resolve(ctx, "https://pixeldrain.com/l/Ad8AzxtV")
 
     assert (result.status, result.error) == (Status.DEAD, "not_found")
 
@@ -99,7 +99,7 @@ async def test_list_keeps_only_image_and_video_files_in_order():
     ]
     ctx = ResolveContext(tape_with(f"{API}/list/Alb0m123", {"success": True, "id": "Alb0m123", "title": "x", "files": files}), None, 5, 1000, Registry(SlapAdapter()))
 
-    result = await PixeldrainAdapter().resolve(ctx, "https://pixeldrain.com/l/Alb0m123")
+    result = await PIXELDRAIN.resolve(ctx, "https://pixeldrain.com/l/Alb0m123")
 
     assert result.status is Status.OK and [(link.url, link.file_name) for link in result.media] == [
         (f"{API}/file/cover01", "cover.jpg"),
@@ -114,7 +114,7 @@ async def test_download_captcha_is_banned():
         None, 5, 1000, Registry(SlapAdapter()),
     )
 
-    result = await PixeldrainAdapter().resolve(ctx, "https://pixeldrain.com/u/Cap0file")
+    result = await PIXELDRAIN.resolve(ctx, "https://pixeldrain.com/u/Cap0file")
 
     assert (result.status, result.error) == (Status.BANNED, "file_rate_limited_captcha_required")
 
@@ -124,7 +124,7 @@ async def test_200_without_json_is_server_error_not_no_media():
     html = Response(url=f"{API}/file/abc12345/info", status=200, content_type="text/html", body=b"<html>Just a moment</html>")
     ctx = ResolveContext(FakeTransport(lambda proxy, url: html), None, 5, 1000, Registry(SlapAdapter()))
 
-    result = await PixeldrainAdapter().resolve(ctx, "https://pixeldrain.com/u/abc12345")
+    result = await PIXELDRAIN.resolve(ctx, "https://pixeldrain.com/u/abc12345")
 
     assert result.status is Status.ERROR and result.error_kind == "server"
 
@@ -132,7 +132,7 @@ async def test_200_without_json_is_server_error_not_no_media():
 async def test_other_site_pages_go_through_common_page_parsing():
     ctx = ResolveContext(FakeTransport(lambda proxy, url: page(url, '<meta property="og:image" content="https://cdn.test/x.jpg">')), None, 5, 1000, Registry(SlapAdapter()))
 
-    result = await PixeldrainAdapter().resolve(ctx, "https://pixeldrain.com/api")
+    result = await PIXELDRAIN.resolve(ctx, "https://pixeldrain.com/api")
 
     assert result.status is Status.OK and result.media[0].url == "https://cdn.test/x.jpg"
 
@@ -140,7 +140,7 @@ async def test_other_site_pages_go_through_common_page_parsing():
 async def test_record_carries_type_and_real_file_name(cassette):
     """Сквозной путь: реестр → адаптер → маркировка → запись. Ссылка без расширения, а тип и имя на месте."""
     registry = Registry(SlapAdapter())
-    registry.add(PixeldrainAdapter(), "pixeldrain.com")
+    registry.add(PIXELDRAIN, "pixeldrain.com")
     resolver = Resolver(VcrTransport(None, cassette("pixeldrain_file_image")), registry, hot_pool(1))
     sink = MemorySink()
     pipeline = Pipeline(resolver, Marker(), sink, concurrency=1, batch_size=10, flush_interval=0.05, bloom=BloomFilter(100))

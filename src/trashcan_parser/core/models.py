@@ -52,6 +52,8 @@ class Response:
     total_ms: float = 0.0
     error: str | None = None
     error_kind: str = KIND_OK
+    disposition: str | None = None  # Content-Disposition: имя файла, когда в ссылке его нет
+    length: int | None = None  # Content-Length, байт
 
     @property
     def ok(self) -> bool:

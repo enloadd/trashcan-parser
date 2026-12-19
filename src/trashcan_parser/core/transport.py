@@ -136,8 +136,10 @@ class Transport:
         status = resp.status
         content_type = resp.headers.get("Content-Type", "").lower()
         is_media = content_type.startswith(("image/", "video/"))
+        length = resp.headers.get("Content-Length")
         out = Response(
-            url=str(resp.url), status=status, content_type=content_type, location=resp.headers.get("Location"), is_media=is_media
+            url=str(resp.url), status=status, content_type=content_type, location=resp.headers.get("Location"), is_media=is_media,
+            disposition=resp.headers.get("Content-Disposition"), length=int(length) if length and length.isdigit() else None,
         )
         if is_media or status in REDIRECT_STATUSES:
             resp.close()  # тело не нужно — соединение не держим

@@ -21,6 +21,8 @@ SHIELD_MARKERS = (
     "px-captcha",
     "_incapsula_resource",
     "capsule.datadome",
+    "workupload - are you a human",  # собственная проверка хоста: JS proof-of-work на датацентровых IP
+    "crowdsec ban",  # imgbox: блок по репутации IP, отвечает 403
 )
 #: Виджеты CAPTCHA — слабый признак: бывают на обычных страницах (формы входа, загрузки).
 #: Учитываются, только если медиа на странице не нашлось.

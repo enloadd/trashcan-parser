@@ -1,0 +1,20 @@
+{
+ "recorded_at": 1797711929.7996233,
+ "interactions": [
+  {
+   "request": {
+    "method": "POST",
+    "url": "https://g.api.mega.co.nz/cs?id=0&n=QzlRkbDT&v=3",
+    "body": "[{\"a\": \"g\", \"g\": 1, \"n\": \"QzlRkbDT\", \"p\": \"b7rUmWNmPSfh5J1xC6K8B0V0q_TQflyHpfE7NwNXqC0\"}]"
+   },
+   "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "location": null,
+    "truncated": false,
+    "length": 2,
+    "body": "-9"
+   }
+  }
+ ]
+}

@@ -1,6 +1,7 @@
 """Тип медиа по ссылке: расширение → Content-Type → имя файла. Общая таблица для движка, адаптеров и маркировщика."""
 from __future__ import annotations
 
+import re
 from urllib.parse import unquote
 
 from yarl import URL
@@ -45,3 +46,16 @@ def file_name_of(url: str, file_name: str | None = None) -> str | None:
         return file_name
     name = URL(url).path.rsplit("/", 1)[-1]
     return unquote(name) if "." in name else None
+
+
+def name_from_disposition(disposition: str | None) -> str | None:
+    """Имя файла из Content-Disposition: filename*=UTF-8''… предпочтительнее, иначе filename="…"."""
+    if not disposition:
+        return None
+    star = re.search(r"filename\*\s*=\s*(?:[a-zA-Z0-9-]+)?'[^']*'([^;]+)", disposition)
+    if star:
+        return unquote(star.group(1).strip().strip("\""))
+    plain = re.search(r'filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;]+)', disposition)
+    if plain:
+        return unquote((plain.group(1) or plain.group(2) or "").strip())
+    return None

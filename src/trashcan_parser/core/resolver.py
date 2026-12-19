@@ -58,18 +58,25 @@ class ResolveContext:
     hops: list[Hop] = field(default_factory=list)  # каждый запрос попытки; Resolver отдаёт этот список в результат
     depth: int = 0  # сколько раз цель уже передавалась другому хосту
 
-    def fetch(self, url: str, *, method: str = "GET", data=None, headers: dict[str, str] | None = None) -> Awaitable[Response]:
-        return self.transport.fetch(self.proxy, url, max_bytes=self.max_bytes, method=method, data=data, headers=headers)
+    def fetch(
+        self, url: str, *, method: str = "GET", data=None, headers: dict[str, str] | None = None, max_bytes: int | None = None
+    ) -> Awaitable[Response]:
+        return self.transport.fetch(
+            self.proxy, url, max_bytes=self.max_bytes if max_bytes is None else max_bytes, method=method, data=data, headers=headers
+        )
 
-    async def step(self, url: str, *, method: str = "GET", data=None, headers: dict[str, str] | None = None) -> Response:
-        """Один запрос попытки: выполняется и попадает в лог хопов."""
-        resp = await self.fetch(url, method=method, data=data, headers=headers)
+    async def step(
+        self, url: str, *, method: str = "GET", data=None, headers: dict[str, str] | None = None, max_bytes: int | None = None
+    ) -> Response:
+        """Один запрос попытки: выполняется и попадает в лог хопов. max_bytes — лимит тела этого запроса."""
+        resp = await self.fetch(url, method=method, data=data, headers=headers, max_bytes=max_bytes)
         self.hops.append(Hop(resp.url, resp.status, resp.mime, resp.total_ms, method))
         logger.debug("hop %02d %s %s -> %d %s %.0fms", len(self.hops), method, resp.url, resp.status, resp.mime or "-", resp.total_ms)
         return resp
 
-    async def walk(self, url: str) -> Response:
-        return await walk_chain(self, url)
+    async def walk(self, url: str, *, method: str = "GET", max_bytes: int | None = None) -> Response:
+        """Цепочка редиректов. method="HEAD" — узнать тип и имя файла по заголовкам, не качая тело."""
+        return await walk_chain(self, url, method, max_bytes)
 
     async def follow(self, url: str, *, source: str) -> ResolveResult:
         """Цель шортнера или редиректа — самостоятельная ссылка: её разбирает адаптер её хоста.
@@ -87,13 +94,13 @@ class ResolveContext:
         return result
 
 
-async def walk_chain(ctx: ResolveContext, url: str) -> Response:
+async def walk_chain(ctx: ResolveContext, url: str, method: str = "GET", max_bytes: int | None = None) -> Response:
     """Идёт по 3xx не дольше max_hops переходов. Стоп раньше, если ответ — уже медиа, сбой или цель
     лежит на хосте со своим адаптером (её разбирает он, страницу цели не качаем). Каждый хоп логируется."""
     current = url
     resp: Response | None = None
     for _ in range(ctx.max_hops + 1):  # max_hops переходов = max_hops + 1 запросов
-        resp = await ctx.step(current)
+        resp = await ctx.step(current, method=method, max_bytes=max_bytes)
         if not resp.ok or resp.is_media or resp.status not in REDIRECT_STATUSES or not resp.location:
             return resp
         try:
