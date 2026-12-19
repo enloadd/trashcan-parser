@@ -5,11 +5,18 @@ import asyncio
 import json
 
 from conftest import CDN
+from fakes import Clock, FakeTransport, failure, hot_pool, media_page, state_of
 
+from trashcan_parser.adapters.registry import Registry
+from trashcan_parser.adapters.slap import SlapAdapter
 from trashcan_parser.core.config import KPI, PipelineConfig
+from trashcan_parser.core.dedupe import BloomFilter
 from trashcan_parser.core.models import Status
-from trashcan_parser.core.pipeline import Stats
-from trashcan_parser.proxy.local_pool import LocalPool
+from trashcan_parser.core.pipeline import Pipeline, Stats
+from trashcan_parser.core.resolver import Resolver
+from trashcan_parser.marker.marker import Marker
+from trashcan_parser.proxy.pool import Pool
+from trashcan_parser.storage.memory import MemorySink
 
 URLS = ["gone", "empty", "forbidden", "nomedia"]
 
@@ -117,7 +124,7 @@ async def test_sink_gets_batches_and_tail_without_waiting_for_timer(site, build)
 
 async def test_empty_pool_is_recorded_as_error_not_fatal(site, build):
     """Без прокси каждый URL получает явный ERROR (kind=local); конвейер не виснет и не падает."""
-    pipeline, sink = build(pool=LocalPool([], acquire_timeout_s=0.05))
+    pipeline, sink = build(pool=Pool([], acquire_timeout_s=0.02))
     stats = await asyncio.wait_for(pipeline.run([f"{site}/gone"]), timeout=10)
 
     (record,) = sink.records
@@ -171,6 +178,34 @@ async def test_pipeline_built_from_config_runs(site, build):
     }
 
 
+async def test_pipeline_finishes_when_a_hot_proxy_dies_midrun():
+    """Горячий прокси умирает посреди прогона: сбои повторяются через второй прокси, ни один URL не потерян,
+    а мёртвый перестаёт получать запросы после первых же сбоев (свичтер его обходит, серия довыбивает или TTL)."""
+    clock = Clock()
+    pool = hot_pool(1, 2, clock=clock)
+    calls = {"p1": 0}
+
+    def handler(proxy, url):
+        clock.advance(4.0)  # пауза после сбоя (3 с) успевает пройти к следующему запросу
+        if proxy.fp == "p1":
+            calls["p1"] += 1
+            if calls["p1"] > 5:
+                return failure(url, "connect")  # p1 умер после пяти ответов
+            return media_page(url, "one.jpg")
+        return media_page(url, "two.jpg")
+
+    resolver = Resolver(FakeTransport(handler), Registry(SlapAdapter()), pool)
+    sink = MemorySink()
+    pipeline = Pipeline(resolver, Marker(), sink, concurrency=4, batch_size=50, flush_interval=0.05, bloom=BloomFilter(1000))
+    stats = await asyncio.wait_for(pipeline.run([f"http://target.test/{i}" for i in range(40)]), timeout=10)
+
+    assert stats.resolved == 40 and {record.result.status for record in sink.records} == {Status.OK}
+    assert 7 <= calls["p1"] <= 8  # пять ответов + не больше трёх сбоев: дальше запросов не получает
+    assert stats.retries == calls["p1"] - 5  # каждый сбой повторён через другой прокси
+    dead = state_of(pool, 1)
+    assert dead.fail == calls["p1"] - 5 and (dead.hot is False or dead.fail_streak >= 2)
+
+
 def test_kpi_verdict_is_not_claimed_without_proxies():
     """Локальный прогон без прокси не доказывает KPI — отчёт обязан это сказать, а не печатать «ВЫПОЛНЕН»."""
     stats = Stats(concurrency=4)
@@ -183,9 +218,20 @@ def test_kpi_verdict_is_not_claimed_without_proxies():
 
 def test_kpi_miss_comes_with_bottleneck_breakdown():
     stats = Stats(concurrency=4)
-    stats.resolved, stats.requests, stats.elapsed_s = 10, 20, 60.0  # 10 url/min, 20 req/min
-    stats.statuses[Status.BANNED] = 5
+    stats.resolved, stats.requests, stats.elapsed_s = 1000, 2000, 6000.0  # 10 url/min, 20 req/min — вышли на режим
+    stats.statuses[Status.BANNED] = 500
 
     text = stats.summary(KPI(), proxies=20)
 
     assert text.count("НЕ ВЫПОЛНЕН") == 2 and "разбор: упор в rate-limit хоста: 50%" in text
+
+
+def test_kpi_miss_on_a_short_run_blames_the_sample_not_a_bottleneck():
+    """40 url за 26 с — это разгон конвейера, а не потолок: отчёт не должен объявлять «упор в латентность»."""
+    stats = Stats(concurrency=64)
+    stats.resolved, stats.requests, stats.elapsed_s = 40, 60, 26.0
+    stats._hop_samples.append(1257.0)
+
+    text = stats.summary(KPI(), proxies=84)
+
+    assert "разбор: выборка мала (40 url)" in text and "упор в" not in text

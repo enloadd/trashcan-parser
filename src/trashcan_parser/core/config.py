@@ -16,6 +16,13 @@ DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/143.0.0.0 Safari/537.36"
 )
+#: Echo-эндпоинты для проб health-checker: в ответе должен быть IP.
+#: Сначала HTTPS — большинство целей https, и за одну пробу выясняется способность прокси к CONNECT.
+DEFAULT_PROBE_URLS = (
+    "https://api.ipify.org/?format=json",
+    "https://checkip.amazonaws.com/",
+    "http://api.ipify.org/?format=json",
+)
 
 
 class HttpConfig(BaseModel):
@@ -30,17 +37,33 @@ class HttpConfig(BaseModel):
 
 class ResolveConfig(BaseModel):
     max_hops: int = Field(default=10, ge=0)
+    max_attempts: int = Field(default=3, ge=1)  # попыток через разные прокси, если сбой по вине прокси или бан
 
 
 class ProxyConfig(BaseModel):
     db_path: Path
     statuses: tuple[str, ...] = ("working",)  # «рабочие» в терминах harvester
     types: tuple[str, ...] = ("http", "https", "socks4", "socks5")
-    acquire_timeout_s: float = 30.0  # сколько ждать свободный прокси, когда все в cooldown
-    failure_cooldown_s: float = 60.0  # после max_fail_streak сбоев по вине прокси
-    ban_cooldown_s: float = 300.0  # после 403/429
-    max_fail_streak: int = Field(default=3, ge=1)
+    acquire_timeout_s: float = 30.0  # сколько ждать свободный горячий прокси
     max_in_flight: int = Field(default=8, ge=1)  # одновременных запросов через один прокси
+    hot_ttl_s: float = 120.0  # без подтверждения живости (проба или успешный ответ) горячий протухает
+    fault_pause_s: float = 3.0  # пауза после первого сбоя по вине прокси, пока он ещё не выбит
+    max_fail_streak: int = Field(default=3, ge=1)  # столько сбоев подряд — выбивание
+    fault_reprobe_s: float = 5.0  # через сколько после выбивания за сбои прокси перепроверяется пробой
+    ban_cooldown_s: float = 300.0  # cooldown после 403/429/щита/CAPTCHA
+    window_size: int = Field(default=20, ge=1)  # окно для error_rate
+    min_window: int = Field(default=8, ge=1)  # с какого наполнения окна error_rate повод для выбивания
+    max_error_rate: float = 0.5
+    # Health-checker: в работу уходят только проверенные нашей пробой прокси
+    probe_urls: tuple[str, ...] = DEFAULT_PROBE_URLS  # echo-эндпоинты, в ответе должен быть IP
+    health_interval_s: float = 30.0  # фон: перепроверка протухающих горячих и резерва
+    probe_timeout_s: float = 8.0
+    probe_concurrency: int = Field(default=64, ge=1)  # пробы дешёвые: чем шире, тем быстрее прогрев
+    probe_max_backoff_s: float = 900.0  # резерв с повторными провалами пробается всё реже
+    reload_interval_s: float = 60.0  # сверка с БД harvester: переставшие быть «рабочими» убираются
+    warmup_timeout_s: float = 20.0  # сколько ждать прогрев перед стартом конвейера
+    redis_url: str = ""  # пусто — без Redis; иначе зеркало пула для нескольких нод
+    redis_sync_interval_s: float = 5.0
 
 
 class PipelineConfig(BaseModel):

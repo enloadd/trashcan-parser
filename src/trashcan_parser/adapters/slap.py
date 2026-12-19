@@ -4,7 +4,8 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from ..core.models import KIND_ERROR, MediaLink, Page, ResolveResult, Status
+from ..core.detect import detect_captcha, detect_shield
+from ..core.models import EMPTY_PAGE, KIND_SERVER, MediaLink, Page, ResolveResult, Status
 
 if TYPE_CHECKING:
     from ..core.resolver import ResolveContext
@@ -22,7 +23,7 @@ MEDIA_URL_RE = re.compile(
     (?![\w./-])                 # после расширения не идёт продолжение имени (a.jpg.php — не фото)
     """
 )
-#: Короче — страница пустая (мёртвая), а не «медиа не нашлось».
+#: Страница короче — пустая (мёртвая), а не «медиа не нашлось». Пустую страницу движок подтверждает вторым прокси.
 EMPTY_BODY_CHARS = 64
 
 
@@ -46,17 +47,23 @@ def page_verdict(url: str, page: Page) -> ResolveResult:
         return ResolveResult(url, Status.ERROR, error=resp.error, error_kind=resp.error_kind, **base)
     if resp.is_media:  # сама ссылка — прямая: тело не качали, тип известен из Content-Type
         return ResolveResult(url, Status.OK, media=[MediaLink(resp.url, resp.mime)], **base)
+    shield = detect_shield(resp.text)
+    if shield:  # антибот-щит отвечает и 200, и 403/503 — в любом случае хост отверг этот прокси
+        return ResolveResult(url, Status.BANNED, error=f"shield: {shield}", **base)
     if resp.status in (403, 429):
         return ResolveResult(url, Status.BANNED, error=f"http {resp.status}", **base)
     if resp.status >= 500:
-        return ResolveResult(url, Status.ERROR, error=f"http {resp.status}", error_kind=KIND_ERROR, **base)
+        return ResolveResult(url, Status.ERROR, error=f"http {resp.status}", error_kind=KIND_SERVER, **base)
     if resp.status >= 400:
         return ResolveResult(url, Status.DEAD, error=f"http {resp.status}", **base)
     links = extract_media_urls(resp.text)
     if links:
         return ResolveResult(url, Status.OK, media=links, **base)
+    captcha = detect_captcha(resp.text)
+    if captcha:  # медиа нет, зато есть CAPTCHA — страница закрыта проверкой
+        return ResolveResult(url, Status.BANNED, error=f"captcha: {captcha}", **base)
     if len(resp.text.strip()) < EMPTY_BODY_CHARS:
-        return ResolveResult(url, Status.DEAD, error="empty page", **base)
+        return ResolveResult(url, Status.DEAD, error=EMPTY_PAGE, **base)
     return ResolveResult(url, Status.NO_MEDIA, **base)
 
 

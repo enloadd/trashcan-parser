@@ -57,6 +57,7 @@ def classify_error(exc: BaseException) -> str:
         exc,
         (
             aiohttp.ClientProxyConnectionError,
+            aiohttp.ClientHttpProxyError,  # прокси ответил на CONNECT ошибкой (502/503...) — сбой на его стороне
             ProxyConnectionError,
             ProxyError,
             python_socks.ProxyConnectionError,
@@ -86,14 +87,24 @@ class Transport:
         self._max_sessions = max_sessions
         self._sessions: OrderedDict[str, tuple[ClientSession, str | None]] = OrderedDict()
 
-    async def fetch(self, proxy: Proxy | None, url: str, *, max_bytes: int | None = None) -> Response:
-        """GET без следования редиректам (цепочку ведёт движок). Сбой не бросает исключение, а возвращается в Response."""
+    async def fetch(
+        self, proxy: Proxy | None, url: str, *, max_bytes: int | None = None, timeout_s: float | None = None
+    ) -> Response:
+        """GET без следования редиректам (цепочку ведёт движок). Сбой не бросает исключение, а возвращается в Response.
+
+        timeout_s — более короткий бюджет на хоп (для проб health-checker); по умолчанию бюджет из конфига.
+        """
         session, proxy_arg = await self._session(proxy)
         cfg = self._cfg
         started = time.perf_counter()
+        timeout = self._timeout
+        if timeout_s is not None:
+            timeout = aiohttp.ClientTimeout(
+                total=None, sock_connect=min(cfg.timeout_connect_s, timeout_s), sock_read=timeout_s
+            )
         try:
-            async with asyncio.timeout(cfg.timeout_total_s):
-                async with session.get(url, proxy=proxy_arg, allow_redirects=False, timeout=self._timeout) as resp:
+            async with asyncio.timeout(cfg.timeout_total_s if timeout_s is None else timeout_s):
+                async with session.get(url, proxy=proxy_arg, allow_redirects=False, timeout=timeout) as resp:
                     ttfb_ms = (time.perf_counter() - started) * 1000
                     out = await self._read(resp, cfg.max_body_bytes if max_bytes is None else max_bytes)
                     out.ttfb_ms = ttfb_ms

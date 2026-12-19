@@ -9,16 +9,36 @@ per_proxy_connections = 8
 
 [resolve]
 max_hops = 10
+max_attempts = 3             # попыток через разные прокси, если сбой по вине прокси или бан
 
 [proxy]
 db_path = 'C:\Users\q\Desktop\nasral\proxy_harvester\data\proxies.db'
 statuses = ["working"]      # «рабочие» в терминах harvester
 types = ["http", "https", "socks4", "socks5"]
-acquire_timeout_s = 30.0    # сколько ждать свободный прокси, когда все в cooldown
-failure_cooldown_s = 60.0   # после max_fail_streak сбоев по вине прокси
-ban_cooldown_s = 300.0      # после 403/429
-max_fail_streak = 3
+# В работу уходят только «горячие» прокси — проверенные нашей пробой и не выбитые.
+acquire_timeout_s = 30.0    # сколько ждать свободный горячий прокси
 max_in_flight = 8           # одновременных запросов через один прокси
+hot_ttl_s = 120.0           # без подтверждения живости (проба или успешный ответ) горячий протухает
+fault_pause_s = 3.0         # пауза после первого сбоя по вине прокси, пока он ещё не выбит
+max_fail_streak = 3         # столько сбоев подряд — выбивание
+fault_reprobe_s = 5.0       # выбитый за сбои через столько перепроверяется пробой: мёртвый — backoff, живой — назад
+ban_cooldown_s = 300.0      # cooldown после 403/429/щита/CAPTCHA
+window_size = 20            # окно для error_rate
+min_window = 8              # с какого наполнения окна error_rate повод для выбивания
+max_error_rate = 0.5
+probe_urls = [              # echo-эндпоинты для проб, в ответе должен быть IP
+    "https://api.ipify.org/?format=json",
+    "https://checkip.amazonaws.com/",
+    "http://api.ipify.org/?format=json",
+]
+health_interval_s = 30.0    # фон: перепроверка протухающих горячих и резерва
+probe_timeout_s = 8.0
+probe_concurrency = 64
+probe_max_backoff_s = 900.0 # резерв с повторными провалами пробуется всё реже
+reload_interval_s = 60.0    # сверка с БД harvester: переставшие быть «рабочими» убираются
+warmup_timeout_s = 20.0     # сколько ждать прогрев перед стартом конвейера
+redis_url = ""              # пусто — без Redis; иначе зеркало пула для нескольких нод
+redis_sync_interval_s = 5.0
 
 [pipeline]
 concurrency = 64

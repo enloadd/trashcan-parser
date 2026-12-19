@@ -14,7 +14,7 @@ from trashcan_parser.core.pipeline import Pipeline
 from trashcan_parser.core.resolver import Resolver
 from trashcan_parser.core.transport import Transport
 from trashcan_parser.marker.marker import Marker
-from trashcan_parser.proxy.local_pool import DirectPool
+from trashcan_parser.proxy.pool import DirectPool
 from trashcan_parser.storage.memory import MemorySink
 
 CDN = "https://cdn.example.test"

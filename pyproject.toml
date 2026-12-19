@@ -12,11 +12,12 @@ dependencies = [
     "aiohttp-socks>=0.10",
     "pydantic>=2.10",
     "pydantic-settings>=2.7",
+    "redis>=5.0",  # зеркало пула для нескольких нод; импортируется только при заданном proxy.redis_url
     "uvloop>=0.21; sys_platform != 'win32'",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.3", "pytest-asyncio>=0.24"]
+dev = ["pytest>=8.3", "pytest-asyncio>=0.24", "fakeredis>=2.26"]  # fakeredis — тесты зеркала без живого Redis
 
 [project.scripts]
 trashcan = "trashcan_parser.cli:main"

@@ -19,7 +19,8 @@ from trashcan_parser.core.resolver import Resolver
 from trashcan_parser.core.transport import Transport
 from trashcan_parser.marker.marker import Marker
 from trashcan_parser.proxy.base import ProxyProvider
-from trashcan_parser.proxy.local_pool import DirectPool, LocalPool
+from trashcan_parser.proxy.pool import DirectPool
+from trashcan_parser.proxy.service import ProxyService
 from trashcan_parser.proxy.sqlite_source import load_working
 from trashcan_parser.storage import build_sink
 
@@ -31,33 +32,33 @@ def build_registry() -> Registry:
     return Registry(fallback=SlapAdapter())
 
 
-def make_resolver(settings: Settings, pool: ProxyProvider) -> tuple[Resolver, Transport]:
-    transport = Transport(settings.http)
-    resolver = Resolver(
-        transport, build_registry(), pool, max_hops=settings.resolve.max_hops, max_bytes=settings.http.max_body_bytes
+def make_resolver(settings: Settings, transport: Transport, pool: ProxyProvider, *, max_attempts: int) -> Resolver:
+    return Resolver(
+        transport,
+        build_registry(),
+        pool,
+        max_hops=settings.resolve.max_hops,
+        max_bytes=settings.http.max_body_bytes,
+        max_attempts=max_attempts,
     )
-    return resolver, transport
 
 
-async def make_pool(settings: Settings, direct: bool) -> ProxyProvider:
-    """Прокси — только со статусом «рабочие» из БД harvester. Без них прогон не стартует: прямой режим только явным --direct."""
-    cfg = settings.proxy
+async def start_proxy_pool(settings: Settings, transport: Transport, *, direct: bool) -> tuple[ProxyProvider, ProxyService | None]:
+    """Прокси — только «рабочие» из БД harvester и только после нашей же пробы (горячий слайс).
+
+    Без прокси (direct) работать можно только явным флагом: это светит IP машины.
+    """
     if direct:
         logger.warning("--direct: запросы идут с этого IP, прокси не используются")
-        return DirectPool()
-    proxies = await asyncio.to_thread(load_working, cfg.db_path, cfg.statuses, cfg.types)
-    if not proxies:
-        raise SystemExit(f"в {cfg.db_path} нет прокси со статусом {', '.join(cfg.statuses)} — прогон отменён")
-    by_type = ", ".join(f"{kind} {count}" for kind, count in sorted(Counter(p.type for p in proxies).items()))
-    logger.info("прокси из БД: %d (%s)", len(proxies), by_type)
-    return LocalPool(
-        proxies,
-        acquire_timeout_s=cfg.acquire_timeout_s,
-        failure_cooldown_s=cfg.failure_cooldown_s,
-        ban_cooldown_s=cfg.ban_cooldown_s,
-        max_fail_streak=cfg.max_fail_streak,
-        max_in_flight=cfg.max_in_flight,
-    )
+        return DirectPool(), None
+    service = ProxyService(settings, transport)
+    if not await service.start():
+        await service.stop()
+        raise SystemExit(
+            "после прогрева нет ни одного горячего прокси: ни один не прошёл пробу. "
+            "Проверьте proxy.probe_urls и доступность сети, либо запустите позже."
+        )
+    return service.pool, service
 
 
 def read_urls(sources: list[str]) -> Iterator[str]:
@@ -76,37 +77,47 @@ async def cmd_run(settings: Settings, args: argparse.Namespace) -> int:
     if args.out:
         settings.storage.path = args.out
     sink = build_sink(settings.storage)
+    transport = Transport(settings.http)
+    service = None
     try:
-        pool = await make_pool(settings, args.direct)
-        resolver, transport = make_resolver(settings, pool)
-        try:
-            sources = read_urls(args.sources)
-            if args.limit:
-                sources = islice(sources, args.limit)
-            stats = await Pipeline.from_config(resolver, Marker(), sink, settings.pipeline).run(sources)
-        finally:
-            await transport.close()
+        pool, service = await start_proxy_pool(settings, transport, direct=args.direct)
+        resolver = make_resolver(settings, transport, pool, max_attempts=1 if args.direct else settings.resolve.max_attempts)
+        sources = read_urls(args.sources)
+        if args.limit:
+            sources = islice(sources, args.limit)
+        stats = await Pipeline.from_config(resolver, Marker(), sink, settings.pipeline).run(sources)
     finally:
+        if service is not None:
+            await service.stop()
+        await transport.close()
         await sink.close()
-    print(stats.summary(settings.kpi, proxies=len(pool)))
+    print(stats.summary(settings.kpi, proxies=pool.hot_count()))
+    if service is not None:
+        print(service.describe())
     return 0
 
 
 async def cmd_check(settings: Settings, args: argparse.Namespace) -> int:
     hush_windows_connection_resets()
     logging.getLogger("trashcan.resolver").setLevel(logging.DEBUG)  # лог хопов
-    pool = await make_pool(settings, args.direct)
-    resolver, transport = make_resolver(settings, pool)
+    transport = Transport(settings.http)
+    service = None
     try:
+        pool, service = await start_proxy_pool(settings, transport, direct=args.direct)
+        resolver = make_resolver(settings, transport, pool, max_attempts=1 if args.direct else settings.resolve.max_attempts)
         for url in args.urls:
             result = await resolver.resolve(url)
             detail = f" ({result.error})" if result.error else ""
-            print(f"{url}\n  → {result.status.value} за {result.elapsed_ms:.0f}ms, прокси {result.proxy or 'direct'}{detail}")
+            print(f"{url}\n  → {result.status.value} за {result.elapsed_ms:.0f}ms, попыток {len(result.attempts)}, прокси {result.proxy or 'direct'}{detail}")
+            for attempt in result.attempts:
+                print(f"    попытка: {attempt.proxy or 'direct'} → {attempt.status} [{attempt.error_kind}] {attempt.error or ''}")
             for hop in result.hops:
                 print(f"    hop {hop.status or '---':>3} {hop.content_type or '-':<24} {hop.ms:>7.0f}ms {hop.url}")
             for link in result.media:
                 print(f"    media {link.url}")
     finally:
+        if service is not None:
+            await service.stop()
         await transport.close()
     return 0
 

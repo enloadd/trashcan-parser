@@ -1,4 +1,8 @@
-"""Движок резолва: прокси → адаптер хоста → вердикт → отчёт пулу. Здесь же общий проход по редирект-цепочке."""
+"""Движок резолва: прокси → адаптер хоста → вердикт → отчёт пулу. Здесь же общий проход по редирект-цепочке.
+
+Сбой по вине прокси или бан — не приговор URL: движок повторяет через другой прокси
+(до resolve.max_attempts). Итог по URL и лог всех попыток возвращаются вместе.
+"""
 from __future__ import annotations
 
 import logging
@@ -8,8 +12,20 @@ from typing import TYPE_CHECKING, Awaitable
 
 from yarl import URL
 
-from ..proxy.base import Outcome
-from .models import KIND_ERROR, KIND_LOCAL, PROXY_FAULT_KINDS, Hop, Page, ResolveResult, Response, Status
+from ..proxy.base import NoProxyAvailable, Outcome
+from .models import (
+    EMPTY_PAGE,
+    KIND_ERROR,
+    KIND_LOCAL,
+    KIND_SERVER,
+    PROXY_FAULT_KINDS,
+    Attempt,
+    Hop,
+    Page,
+    ResolveResult,
+    Response,
+    Status,
+)
 from .transport import Transport
 
 if TYPE_CHECKING:
@@ -67,19 +83,64 @@ async def walk_chain(ctx: ResolveContext, url: str) -> Page:
     return Page(resp, hops)
 
 
+def should_retry(result: ResolveResult, index: int, max_attempts: int) -> bool:
+    """Повторять только там, где другой прокси может изменить итог."""
+    if index + 1 >= max_attempts:
+        return False
+    if result.status is Status.BANNED:
+        return True
+    if result.status is Status.ERROR:
+        return result.error_kind in PROXY_FAULT_KINDS or result.error_kind == KIND_SERVER
+    if result.status is Status.DEAD and result.error == EMPTY_PAGE:
+        return index == 0  # пустую страницу подтверждаем вторым прокси — один раз
+    return False
+
+
 class Resolver:
-    def __init__(self, transport: Transport, registry: Registry, pool: ProxyProvider, *, max_hops: int = 10, max_bytes: int = 2_000_000) -> None:
+    def __init__(
+        self,
+        transport: Transport,
+        registry: Registry,
+        pool: ProxyProvider,
+        *,
+        max_hops: int = 10,
+        max_bytes: int = 2_000_000,
+        max_attempts: int = 3,
+    ) -> None:
         self._transport = transport
         self._registry = registry
         self._pool = pool
         self._max_hops = max_hops
         self._max_bytes = max_bytes
+        self._max_attempts = max_attempts
 
     async def resolve(self, url: str) -> ResolveResult:
         started = time.perf_counter()
-        proxy = await self._pool.acquire()  # NoProxyAvailable всплывает: воркер запишет ERROR
+        scheme = url.partition(":")[0]
+        tried: set[str] = set()
+        attempts: list[Attempt] = []
+        result: ResolveResult | None = None
+        for index in range(self._max_attempts):
+            try:
+                proxy = await self._pool.acquire(exclude=frozenset(tried), scheme=scheme)
+            except NoProxyAvailable:
+                if result is None:
+                    raise  # пула нет — воркер запишет ERROR
+                break  # повторить нечем: возвращаем последний вердикт
+            if proxy is not None:
+                tried.add(proxy.fp)
+            result = await self._attempt(url, scheme, proxy)
+            attempts.append(Attempt(result.proxy, result.status.value, result.error_kind, result.error, len(result.hops)))
+            if not should_retry(result, index, self._max_attempts):
+                break
+        result.attempts = attempts
+        result.elapsed_ms = (time.perf_counter() - started) * 1000
+        return result
+
+    async def _attempt(self, url: str, scheme: str, proxy: Proxy | None) -> ResolveResult:
         adapter = self._registry.for_url(url)
         ctx = ResolveContext(self._transport, proxy, self._max_hops, self._max_bytes)
+        started = time.perf_counter()
         try:
             result = await adapter.resolve(ctx, url)
         except Exception as exc:  # баг адаптера не должен валить миллионный прогон
@@ -91,7 +152,14 @@ class Resolver:
         outcome = OUTCOME_BY_STATUS[result.status]
         if outcome is Outcome.FAIL and result.error_kind not in PROXY_FAULT_KINDS:
             outcome = Outcome.NEUTRAL
-        await self._pool.report(proxy, outcome, error_kind=result.error_kind, latency_ms=result.elapsed_ms)
+        await self._pool.report(
+            proxy,
+            outcome,
+            error_kind=result.error_kind,
+            latency_ms=result.elapsed_ms,
+            http_status=result.hops[-1].status if result.hops else 0,
+            scheme=scheme,
+        )
         if outcome is Outcome.BAN and proxy is not None:
-            await self._transport.drop(proxy)
+            await self._transport.drop(proxy)  # соединения и cookie забаненного прокси больше не нужны
         return result

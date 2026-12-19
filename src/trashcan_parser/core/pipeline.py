@@ -38,6 +38,7 @@ class Stats:
     invalid: int = 0
     resolved: int = 0
     requests: int = 0
+    retries: int = 0  # повторных попыток через другой прокси
     media: int = 0
     statuses: Counter[str] = field(default_factory=Counter)
     error_kinds: Counter[str] = field(default_factory=Counter)
@@ -50,7 +51,8 @@ class Stats:
     def add_record(self, record: Record) -> None:
         result = record.result
         self.resolved += 1
-        self.requests += len(result.hops)
+        self.requests += result.requests
+        self.retries += max(0, len(result.attempts) - 1)
         self.media += len(record.items)
         self.statuses[result.status] += 1
         if result.error_kind != KIND_OK:
@@ -86,9 +88,10 @@ class Stats:
         validate_met = self.req_min >= kpi.validate_req_min
         e2e_met = self.url_min >= kpi.end_to_end_url_min
         lines = [
-            f"Обработано {self.resolved} url за {self.elapsed_s:.1f} с через {proxies} прокси: "
+            f"Обработано {self.resolved} url за {self.elapsed_s:.1f} с через {proxies} горячих прокси: "
             f"{self.url_min:.0f} url/min, {self.req_min:.0f} req/min",
-            f"  статусы: {statuses or '-'} | медиа-ссылок: {self.media} | дубли: {self.duplicates} | невалидных: {self.invalid}",
+            f"  статусы: {statuses or '-'} | медиа-ссылок: {self.media} | повторов: {self.retries} | "
+            f"дубли: {self.duplicates} | невалидных: {self.invalid}",
         ]
         if errors:
             lines.append(f"  ошибки: {errors}")
@@ -109,7 +112,13 @@ class Stats:
         return "\n".join(lines)
 
     def bottleneck(self) -> str:
-        """Автоподбор причины невыполнения KPI по цифрам прогона (детальный разбор — Фаза 5)."""
+        """Автоподбор причины невыполнения KPI по цифрам прогона (детальный разбор — Фаза 5).
+
+        На коротком прогоне конвейер не успевает выйти на режим (воркеры простаивают, пока
+        заполняются очереди), и цифры говорят о разгоне, а не о потолке — честно говорим об этом.
+        """
+        if self.resolved < SMALL_RUN_URLS:
+            return f"выборка мала ({self.resolved} url): конвейер не вышел на режим, KPI мерить на прогоне от {SMALL_RUN_URLS} url"
         total = max(self.resolved, 1)
         proxy_share = sum(self.error_kinds[kind] for kind in PROXY_FAULT_KINDS) / total
         banned_share = self.statuses[Status.BANNED] / total
@@ -125,6 +134,9 @@ class Stats:
                 f"{self.concurrency} ≈ {ceiling:.0f} req/min — поднять concurrency или добавить прокси"
             )
         return "разбор невозможен: нет обработанных URL"
+
+
+SMALL_RUN_URLS = 500  # меньше — прогон короче разгона конвейера, о KPI цифры ничего не говорят
 
 
 def _verdict(met: bool) -> str:

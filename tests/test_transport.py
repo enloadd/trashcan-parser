@@ -102,6 +102,7 @@ def _conn_key():
         (OSError(errno.EMFILE, "too many open files"), "local"),
         (aiohttp.ClientConnectorCertificateError(_conn_key(), ssl.CertificateError("bad")), "tls"),
         (aiohttp.ClientProxyConnectionError(_conn_key(), OSError(111, "refused")), "proxy"),
+        (aiohttp.ClientHttpProxyError(None, (), status=502, message="Bad Gateway"), "proxy"),  # случай из живого прогона
         (aiohttp_socks.ProxyConnectionError("closed"), "proxy"),
         (aiohttp_socks.ProxyError("Host unreachable", 5), "proxy"),
         (python_socks.ProxyConnectionError("raw"), "proxy"),

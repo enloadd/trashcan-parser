@@ -28,9 +28,13 @@ KIND_CONNECT = "connect"  # соединение оборвалось
 KIND_TLS = "tls"
 KIND_LOCAL = "local"  # наша сторона: локальные ресурсы, кривой URL, баг адаптера
 KIND_ERROR = "error"
+KIND_SERVER = "server"  # 5xx от хоста (или прокси): не вина прокси, но URL стоит повторить другим маршрутом
 
 #: Сбои, которые кладутся на счёт прокси.
 PROXY_FAULT_KINDS = frozenset({KIND_TIMEOUT, KIND_PROXY, KIND_CONNECT})
+
+#: Причина DEAD у пустой страницы: через прокси она могла опустеть в дороге, движок подтверждает её вторым прокси.
+EMPTY_PAGE = "empty page"
 
 
 @dataclass(slots=True)
@@ -112,6 +116,20 @@ class MediaItem:
 
 
 @dataclass(slots=True)
+class Attempt:
+    """Одна попытка резолва через один прокси. Попыток несколько, если сбой был по вине прокси."""
+
+    proxy: str | None
+    status: str
+    error_kind: str
+    error: str | None
+    hops: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"proxy": self.proxy, "status": self.status, "error_kind": self.error_kind, "error": self.error, "hops": self.hops}
+
+
+@dataclass(slots=True)
 class ResolveResult:
     url: str
     status: Status
@@ -119,13 +137,15 @@ class ResolveResult:
     media: list[MediaLink] = field(default_factory=list)
     error: str | None = None
     error_kind: str = KIND_OK
-    hops: list[Hop] = field(default_factory=list)
+    hops: list[Hop] = field(default_factory=list)  # хопы последней попытки
+    attempts: list[Attempt] = field(default_factory=list)
     proxy: str | None = None
     elapsed_ms: float = 0.0
 
     @property
     def requests(self) -> int:
-        return len(self.hops)
+        """HTTP-запросов потрачено на URL суммарно, по всем попыткам."""
+        return sum(attempt.hops for attempt in self.attempts) if self.attempts else len(self.hops)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -137,6 +157,7 @@ class ResolveResult:
             "proxy": self.proxy,
             "elapsed_ms": round(self.elapsed_ms, 1),
             "hops": [hop.to_dict() for hop in self.hops],
+            "attempts": [attempt.to_dict() for attempt in self.attempts],
         }
 
 
