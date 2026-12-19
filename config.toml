@@ -1,0 +1,39 @@
+# Конфиг trashcan-parser. Переменные окружения перекрывают файл: TRASHCAN__PIPELINE__CONCURRENCY=128
+[http]
+user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
+timeout_total_s = 25.0      # жёсткий потолок на один хоп, включая чтение тела
+timeout_connect_s = 8.0     # TCP + TLS + рукопожатие прокси
+timeout_read_s = 10.0       # пауза между порциями данных
+max_body_bytes = 2_000_000  # сверх — обрезаем: медиа-ссылки живут в начале страницы
+per_proxy_connections = 8
+
+[resolve]
+max_hops = 10
+
+[proxy]
+db_path = 'C:\Users\q\Desktop\nasral\proxy_harvester\data\proxies.db'
+statuses = ["working"]      # «рабочие» в терминах harvester
+types = ["http", "https", "socks4", "socks5"]
+acquire_timeout_s = 30.0    # сколько ждать свободный прокси, когда все в cooldown
+failure_cooldown_s = 60.0   # после max_fail_streak сбоев по вине прокси
+ban_cooldown_s = 300.0      # после 403/429
+max_fail_streak = 3
+max_in_flight = 8           # одновременных запросов через один прокси
+
+[pipeline]
+concurrency = 64
+queue_size = 2000
+batch_size = 500
+flush_interval_s = 2.0
+bloom_capacity = 10_000_000
+bloom_fp_rate = 0.001
+progress_interval_s = 30.0
+
+[storage]
+kind = "jsonl"              # memory | jsonl
+path = 'data/out.jsonl'
+
+[kpi]
+validate_req_min = 800          # резолв страниц, req/min на ноду при live_proxies_baseline живых прокси
+end_to_end_url_min = 400        # скрейп + маркировка, url/min
+live_proxies_baseline = 20
