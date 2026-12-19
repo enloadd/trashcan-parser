@@ -88,11 +88,20 @@ class Transport:
         self._sessions: OrderedDict[str, tuple[ClientSession, str | None]] = OrderedDict()
 
     async def fetch(
-        self, proxy: Proxy | None, url: str, *, max_bytes: int | None = None, timeout_s: float | None = None
+        self,
+        proxy: Proxy | None,
+        url: str,
+        *,
+        max_bytes: int | None = None,
+        timeout_s: float | None = None,
+        method: str = "GET",
+        data: dict[str, str] | str | bytes | None = None,
+        headers: dict[str, str] | None = None,
     ) -> Response:
-        """GET без следования редиректам (цепочку ведёт движок). Сбой не бросает исключение, а возвращается в Response.
+        """Один запрос без следования редиректам (цепочку ведёт движок). Сбой не бросает исключение, а возвращается в Response.
 
         timeout_s — более короткий бюджет на хоп (для проб health-checker); по умолчанию бюджет из конфига.
+        method/data — шаги многостраничных потоков хостов (отправка формы шортнера); dict кодируется как form-urlencoded.
         """
         session, proxy_arg = await self._session(proxy)
         cfg = self._cfg
@@ -104,7 +113,9 @@ class Transport:
             )
         try:
             async with asyncio.timeout(cfg.timeout_total_s if timeout_s is None else timeout_s):
-                async with session.get(url, proxy=proxy_arg, allow_redirects=False, timeout=timeout) as resp:
+                async with session.request(
+                    method, url, proxy=proxy_arg, allow_redirects=False, timeout=timeout, data=data, headers=headers
+                ) as resp:
                     ttfb_ms = (time.perf_counter() - started) * 1000
                     out = await self._read(resp, cfg.max_body_bytes if max_bytes is None else max_bytes)
                     out.ttfb_ms = ttfb_ms

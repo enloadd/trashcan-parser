@@ -32,18 +32,19 @@ async def test_mock_url_flows_from_producer_to_sink(site, build):
     assert result.status is Status.OK
     assert [(hop.status, hop.url) for hop in result.hops] == [(302, f"{site}/go"), (200, f"{site}/page.html")]
     assert result.final_url == f"{site}/page.html"
+    # объявленные хостом (og:video) — раньше находок regex по телу
     assert [item.direct_url for item in record.items] == [
+        f"{CDN}/clip.mp4?token=1&t=2",
         f"{CDN}/pics/one.jpg",
         f"{CDN}/pics/two.png",
-        f"{CDN}/clip.mp4?token=1&t=2",
     ]
     assert [(item.media_type, item.file_name, item.tags) for item in record.items] == [
+        ("video", "clip.mp4", ["video"]),
         ("photo", "one.jpg", ["photo"]),
         ("photo", "two.png", ["photo"]),
-        ("video", "clip.mp4", ["video"]),
     ]
     stored = json.loads(json.dumps(record.to_dict()))  # запись сериализуется в хранилище как есть
-    assert stored["status"] == "ok" and len(stored["hops"]) == 2 and stored["media"][2]["tags"] == ["video"]
+    assert stored["status"] == "ok" and len(stored["hops"]) == 2 and stored["media"][0]["tags"] == ["video"]
 
 
 async def test_duplicate_urls_are_fetched_once(site, build):

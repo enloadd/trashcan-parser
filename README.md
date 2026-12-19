@@ -4,7 +4,8 @@
 с поверхностной разметкой. Приоритет — найти фото/видео. Все запросы идут через прокси со статусом
 «рабочие» из БД harvester (`proxy.db_path` в конфиге).
 
-**Статус: Фаза 1 — система прокси.** Хостовые адаптеры, rule driver, разметка, Postgres, Playwright — Фазы 2–5.
+**Статус: Фаза 2 — движок резолва + адаптер pixeldrain.** Rule driver, разметка, Postgres, Playwright — Фазы 3–5.
+Адаптер ouo.io не сделан: хост за Cloudflare — см. «Что показал живой прогон (Фаза 2)».
 
 ## Запуск
 
@@ -12,10 +13,11 @@
 python -m venv .venv
 .venv\Scripts\activate            # Windows
 pip install -e ".[dev]"
-pytest                            # 137 тестов, внешние сервисы не нужны
+pytest                            # 168 тестов, внешние сервисы не нужны
 
 trashcan proxies                              # что лежит в БД harvester со статусом «рабочие»
 trashcan check <url> [url ...]                # резолв URL с логом попыток и хопов (через прокси из БД)
+trashcan check <url> --record-cassette tests/cassettes/name.json   # записать кассету VCR для тестов
 trashcan run urls.txt --out data/out.jsonl    # конвейер: файл URL → вердикты, прямые ссылки, теги
 trashcan run urls.txt --direct                # без прокси: только локальные тесты (светит ваш IP)
 ```
@@ -86,24 +88,52 @@ producer (нормализация, Bloom-дедуп) → очередь → N �
 | `error` | сбой транспорта/адаптера, URL — кандидат на ретрай |
 
 Схема записи (одна строка JSONL на URL): `url, status, final_url, error, error_kind, proxy,
-elapsed_ms, hops[{url,status,content_type,ms}], attempts[{proxy,status,error_kind,error,hops}], ts,
-media[{direct_url, media_type, file_name, tags[]}]`. `hops` — хопы последней попытки, `attempts` — все.
+elapsed_ms, hops[{method,url,status,content_type,ms}], attempts[{proxy,status,error_kind,error,hops}], ts,
+media[{direct_url, media_type, file_name, tags[]}]`. `hops` — все запросы последней попытки, `attempts` — все.
+
+## Движок резолва
+
+Один URL = одна попытка через один прокси = вся цепочка запросов с одного IP. Попыток до
+`resolve.max_attempts`, каждая через другой прокси; повтор — при бане, сбое по вине прокси, 5xx и
+ошибке TLS (обычно прокси подсовывает свой сертификат).
+
+1. Хост → адаптер из реестра. Нет своего — slap-mode: цепочка редиректов + разбор страницы.
+2. **Передача цели.** Цель шортнера или редиректа — самостоятельная ссылка. Лежит на хосте со своим
+   адаптером — движок останавливается, не качая страницу цели, и её разбирает адаптер этого хоста
+   (`ctx.follow`). Глубина ограничена (`MAX_HANDOFFS = 5`): шортнер → шортнер → … не зациклится.
+3. **Вердикт по странице** (`core/verdict.py`), по порядку: ответа нет → сама ссылка — медиа → щит →
+   403/429 → 5xx → 4xx → медиа найдено → CAPTCHA → пустая страница → `no_media`.
+4. **Медиа страницы** (`core/html.py`): сначала объявленные хостом — og:video, `<video>`/`<source>`,
+   poster, og:image, twitter-карточки; затем regex по всему телу (HTML, JS, JSON). `<img src>` в
+   общем разборе не берётся: логотипы, иконки и баннеры — не контент; их разбирают правила хостов.
+
+Инструменты адаптера: `ctx.step(url, method=, data=, headers=)` — один запрос попытки (попадает в лог
+хопов); `ctx.walk(url)` — цепочка редиректов; `ctx.follow(url, source=)` — передать цель адаптеру её хоста.
+
+### Адаптеры
+
+| хост | как разбирает |
+|---|---|
+| `pixeldrain.com` | файл `/u/{id}` и `/{id}` → один запрос `GET /api/file/{id}/info`: прямая ссылка `api/file/{id}`, тип и имя файла. Архивы, аудио, документы — `no_media`. Список `/l/{id}` → `GET /api/list/{id}`, прямые ссылки на файлы-медиа. `not_found` → `dead`. Тело файла не качается. Каталоги `/d/{id}` — общим разбором страницы. |
+| прочие | slap-mode |
 
 ## Структура
 
 ```
 src/trashcan_parser/
   core/       config.py (TOML + env, KPI)   models.py (Response, Hop, Attempt, ResolveResult, Record)
-              transport.py (aiohttp, сессия на прокси, классификация сбоев)   resolver.py (движок, ретраи)
+              transport.py (aiohttp, сессия на прокси, классификация сбоев)   resolver.py (движок, ретраи, передача цели)
+              verdict.py (вердикт по странице)   html.py (og-теги, формы, regex)   media.py (тип и имя файла)
               pipeline.py (конвейер, Stats, отчёт KPI)   detect.py (щит/CAPTCHA)
               dedupe.py (Bloom)   loop.py
-  adapters/   base.py (контракт)   registry.py (хост → адаптер)   slap.py (незнакомый хост)
+  adapters/   base.py (контракт)   registry.py (хост → адаптер)   slap.py (незнакомый хост)   pixeldrain.py
   proxy/      pool.py (Pool: горячий слайс, метрики, выбивание; DirectPool)   health.py (HealthChecker)
               service.py (ProxyService: пул + health + сверка с БД + Redis, один start/stop)
               redis_mirror.py   sqlite_source.py (БД harvester)   base.py (контракт)   models.py
-  marker/     marker.py (тип по расширению/Content-Type)
+  marker/     marker.py (тип по расширению/Content-Type/имени файла)
   storage/    base.py (Sink)   memory.py   jsonl.py
-tests/        локальный сайт-мок, фейковый транспорт и часы (conftest.py, fakes.py)
+  vcr.py      кассеты VCR: запись реальных ответов и воспроизведение без сети
+tests/        локальный сайт-мок, фейковый транспорт и часы (conftest.py, fakes.py), кассеты (cassettes/)
 ```
 
 ## Адаптер для нового хоста — один файл
@@ -111,24 +141,34 @@ tests/        локальный сайт-мок, фейковый трансп�
 1. `src/trashcan_parser/adapters/foo.py`:
 
 ```python
-from trashcan_parser.adapters.slap import page_verdict
 from trashcan_parser.core.models import MediaLink, ResolveResult, Status
+from trashcan_parser.core.verdict import page_verdict
 
 class FooAdapter:
     hosts = ("foo.com",)  # покрывает и поддомены
 
     async def resolve(self, ctx, url) -> ResolveResult:
         # от дешёвого к дорогому, стоп на первом попадании:
-        # direct-url по ID → regex/css по HTML → редирект-цепочка (ctx.walk) → Playwright
-        page = await ctx.walk(url)
-        return page_verdict(url, page)   # общий вердикт по странице; или ResolveResult(..., media=[MediaLink(...)])
+        # direct-url по ID → API/regex/css по HTML → редирект-цепочка (ctx.walk) → Playwright
+        resp = await ctx.step("https://foo.com/api/info?id=...")
+        if resp.ok and resp.status == 200:
+            return ResolveResult(url, Status.OK, final_url=url, media=[MediaLink("https://foo.com/file/abc", "image/png", "a.png")])
+        return page_verdict(url, await ctx.walk(url))   # общий вердикт по странице
 ```
 
 2. Одна строка в `cli.build_registry()`: `registry.add(FooAdapter(), "foo.com")`.
 
-Инструменты адаптера: `ctx.fetch(url)` — один запрос через выданный прокси; `ctx.walk(url)` — проход по
-редирект-цепочке до `resolve.max_hops` с логом хопов. Незнакомый хост уходит в slap-mode (цепочка + regex
-по всему телу).
+Хопы попытки ведёт контекст: адаптеру достаточно звать `ctx.step` / `ctx.walk` / `ctx.follow`.
+Незнакомый хост уходит в slap-mode.
+
+## Тесты на кассетах (VCR)
+
+`tests/cassettes/*.json` — реальные ответы, записанные через пул прокси (`trashcan check --record-cassette`).
+В тестах `VcrTransport(None, cassette)` отвечает записанным без сети; запроса нет в кассете — `CassetteMiss`,
+непроигранные ответы — провал теста (кассета протухла). Адаптер изменил запросы — кассету перезаписать.
+
+Кассеты pixeldrain: файл-изображение, файл без медиа, отсутствующий файл, список без медиа,
+отсутствующий список. Синтетические ответы (только там, где живого примера не нашлось) помечены в тестах.
 
 ## Конфиг
 
@@ -144,6 +184,8 @@ KPI (`[kpi]`): `validate_req_min = 800` при 20 живых прокси, `end_
 - Схемы и режим DNS как в harvester: тип `https` — HTTP-прокси с CONNECT; socks5 — DNS на стороне
   прокси; socks4 — DNS локально (эти прокси не говорят SOCKS4a).
 - **respx не работает с aiohttp** — тесты гоняют настоящий локальный aiohttp-сервер и фейковый пул.
+- **Кассеты — свои** (`vcr.py`): vcrpy не умеет aiohttp; запись идёт на границе нашего транспорта.
+- **selectolax ≥ 1.0, бэкенд lexbor**: в 1.0 бэкенд Modest выпилен, `selectolax.parser` не импортируется.
 - Redis-зеркало проверено только на `fakeredis`: живого Redis на машине разработки нет.
 - uvloop — условная зависимость (на Windows недоступен).
 - Python 3.12+, проверено на 3.15 / Windows (в `aiohttp>=3.14` `ClientResponse.close()` синхронный).
@@ -165,3 +207,21 @@ KPI (`[kpi]`): `validate_req_min = 800` при 20 живых прокси, `end_
 уходит на неудачные попытки, и половина этих потерь — ровно 8-секундный таймаут коннекта: прокси
 принимает TCP и молчит на CONNECT. KPI на 200 URL не меряется: конвейер не выходит на режим (нужен
 прогон от 1000 URL, Фаза 5).
+
+## Что показал живой прогон (Фаза 2)
+
+Смешанный прогон через пул: обычная страница, файл-изображение, аудио, удалённый файл, список —
+все пять с ожидаемым вердиктом; изображение ушло в запись как `photo` с настоящим именем файла
+(`api/file/dt92pNgf`, `image.png`). Передача цели проверена вживую: 302 с чужого хоста → движок не
+качает страницу цели → адаптер pixeldrain → один info-запрос через настоящий прокси → `ok`.
+
+**ouo.io не сделан, и это не «руки не дошли».** Хост за Cloudflare: из 57 горячих прокси ни один не
+прошел JS-challenge (27 получили «Just a moment...», 30 упали иначе). По публичным описаниям обходчиков
+второй шаг потока защищён ещё и reCAPTCHA v3. Поток «страница → форма → цель» движок умеет (POST, формы,
+передача цели — покрыто тестами), но адаптер по предположению был бы фикцией, а капчу проект не обходит
+по конструкции (CAPTCHA → `banned` + ротация прокси). Ссылки ouo.io сейчас честно получают `banned`.
+Чтобы их разбирать, нужно одно из: прокси, проходящие Cloudflare (резидентные), или Playwright-fallback
+(A-js из ТЗ) — оба решения стоят денег или времени, выбор за владельцем проекта.
+
+Ещё одна находка: сбой TLS не повторялся другим прокси — прокси подсовывал свой сертификат, и URL
+сдавался. Исправлено: TLS-сбой повторяется, но прокси за него не штрафуется.

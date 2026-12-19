@@ -1,8 +1,9 @@
 """Slap-mode: выдёргивает медиа-ссылки из мусорного HTML/JS и распознаёт антибот-заглушки."""
 from __future__ import annotations
 
-from trashcan_parser.adapters.slap import extract_media_urls, page_verdict
-from trashcan_parser.core.models import Page, ResolveResult, Response, Status
+from trashcan_parser.core.html import extract_media_urls
+from trashcan_parser.core.models import Response, Status
+from trashcan_parser.core.verdict import page_verdict
 
 JUNK = r"""
 <div class='x' style="background:url('https://cdn.example.test/a/pic.JPG')">
@@ -32,9 +33,8 @@ def test_plain_text_yields_nothing():
     assert extract_media_urls("just text, no links here") == []
 
 
-def verdict_with(text: str, status: int = 200) -> ResolveResult:
-    page = Page(Response(url="http://x.test/", status=status, content_type="text/html", body=text.encode()), [])
-    return page_verdict("http://x.test/", page)
+def verdict_with(text: str, status: int = 200):
+    return page_verdict("http://x.test/", Response(url="http://x.test/", status=status, content_type="text/html", body=text.encode()))
 
 
 CF_CHALLENGE = (

@@ -96,13 +96,24 @@ class FakeTransport:
 
     def __init__(self, handler: Handler) -> None:
         self._handler = handler
-        self.calls: list[tuple[str, str]] = []
+        self.calls: list[tuple[str, str]] = []  # (прокси, url) — по каждому запросу
+        self.requests: list[tuple[str, str, str | None, object]] = []  # (прокси, method, url, тело) — с методом и формой
         self.dropped: list[str] = []
 
     async def fetch(
-        self, proxy: Proxy | None, url: str, *, max_bytes: int | None = None, timeout_s: float | None = None
+        self,
+        proxy: Proxy | None,
+        url: str,
+        *,
+        max_bytes: int | None = None,
+        timeout_s: float | None = None,
+        method: str = "GET",
+        data=None,
+        headers: dict[str, str] | None = None,
     ) -> Response:
-        self.calls.append((proxy.fp if proxy is not None else "direct", url))
+        who = proxy.fp if proxy is not None else "direct"
+        self.calls.append((who, url))
+        self.requests.append((who, method, url, data))
         result = self._handler(proxy, url)
         if inspect.isawaitable(result):
             result = await result

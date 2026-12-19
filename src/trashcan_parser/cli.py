@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from itertools import islice
 from pathlib import Path
 
+from trashcan_parser.adapters.pixeldrain import PixeldrainAdapter
 from trashcan_parser.adapters.registry import Registry
 from trashcan_parser.adapters.slap import SlapAdapter
 from trashcan_parser.core.config import Settings
@@ -23,13 +24,16 @@ from trashcan_parser.proxy.pool import DirectPool
 from trashcan_parser.proxy.service import ProxyService
 from trashcan_parser.proxy.sqlite_source import load_working
 from trashcan_parser.storage import build_sink
+from trashcan_parser.vcr import VcrTransport, new_cassette
 
 logger = logging.getLogger("trashcan")
 
 
 def build_registry() -> Registry:
-    """Хостовые адаптеры регистрируются здесь (Фаза 2: ouo.io, pixeldrain). Незнакомый хост — slap-mode."""
-    return Registry(fallback=SlapAdapter())
+    """Хостовые адаптеры — по файлу на хост. Незнакомый хост — slap-mode."""
+    registry = Registry(fallback=SlapAdapter())
+    registry.add(PixeldrainAdapter(), "pixeldrain.com")
+    return registry
 
 
 def make_resolver(settings: Settings, transport: Transport, pool: ProxyProvider, *, max_attempts: int) -> Resolver:
@@ -101,10 +105,15 @@ async def cmd_check(settings: Settings, args: argparse.Namespace) -> int:
     hush_windows_connection_resets()
     logging.getLogger("trashcan.resolver").setLevel(logging.DEBUG)  # лог хопов
     transport = Transport(settings.http)
+    # Кассета VCR: ответы этого запуска лягут в файл, тесты будут воспроизводить их без сети.
+    cassette = new_cassette() if args.record_cassette else None
+    http = VcrTransport(transport, cassette) if cassette is not None else transport
     service = None
     try:
-        pool, service = await start_proxy_pool(settings, transport, direct=args.direct)
-        resolver = make_resolver(settings, transport, pool, max_attempts=1 if args.direct else settings.resolve.max_attempts)
+        pool, service = await start_proxy_pool(settings, http, direct=args.direct)
+        if isinstance(http, VcrTransport):
+            http.armed = True  # прогрев пула закончен: дальше в кассету идут только запросы резолва
+        resolver = make_resolver(settings, http, pool, max_attempts=1 if args.direct else settings.resolve.max_attempts)
         for url in args.urls:
             result = await resolver.resolve(url)
             detail = f" ({result.error})" if result.error else ""
@@ -112,13 +121,19 @@ async def cmd_check(settings: Settings, args: argparse.Namespace) -> int:
             for attempt in result.attempts:
                 print(f"    попытка: {attempt.proxy or 'direct'} → {attempt.status} [{attempt.error_kind}] {attempt.error or ''}")
             for hop in result.hops:
-                print(f"    hop {hop.status or '---':>3} {hop.content_type or '-':<24} {hop.ms:>7.0f}ms {hop.url}")
+                print(f"    {hop.method:>4} {hop.status or '---':>3} {hop.content_type or '-':<24} {hop.ms:>7.0f}ms {hop.url}")
             for link in result.media:
                 print(f"    media {link.url}")
     finally:
         if service is not None:
             await service.stop()
         await transport.close()
+        if cassette is not None:
+            if cassette.interactions:
+                cassette.save(args.record_cassette)
+                print(f"кассета: {len(cassette.interactions)} ответов → {args.record_cassette}")
+            else:
+                print("кассета не записана: ни одного успешного ответа")
     return 0
 
 
@@ -155,6 +170,7 @@ def build_parser() -> argparse.ArgumentParser:
     check = sub.add_parser("check", help="резолв отдельных URL с логом хопов", parents=[common])
     check.add_argument("urls", nargs="+")
     check.add_argument("--direct", action="store_true", help="без прокси (только локальные тесты)")
+    check.add_argument("--record-cassette", type=Path, metavar="FILE.json", help="записать ответы в кассету VCR (материал для тестов)")
 
     sub.add_parser("proxies", help="что загрузилось из БД harvester по статусу «рабочие»", parents=[common])
     return parser

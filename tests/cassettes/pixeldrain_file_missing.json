@@ -1,0 +1,19 @@
+{
+ "recorded_at": 1797707448.9523838,
+ "interactions": [
+  {
+   "request": {
+    "method": "GET",
+    "url": "https://pixeldrain.com/api/file/RPRps44z/info",
+    "body": null
+   },
+   "response": {
+    "status": 404,
+    "content_type": "application/json",
+    "location": null,
+    "truncated": false,
+    "body": "{\"success\":false,\"value\":\"not_found\",\"message\":\"The entity you requested could not be found\"}\n"
+   }
+  }
+ ]
+}

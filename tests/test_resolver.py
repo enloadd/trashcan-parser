@@ -4,10 +4,12 @@ from __future__ import annotations
 import pytest
 from fakes import Clock, FakeTransport, always, by_proxy, failure, hot_pool, media_page, page, state_of
 
+from trashcan_parser.adapters.pixeldrain import PixeldrainAdapter
 from trashcan_parser.adapters.registry import Registry
 from trashcan_parser.adapters.slap import SlapAdapter
 from trashcan_parser.core.models import Response, ResolveResult, Status
 from trashcan_parser.core.resolver import Resolver
+from trashcan_parser.core.verdict import page_verdict
 from trashcan_parser.proxy.base import NoProxyAvailable
 
 URL = "http://target.test/go"
@@ -128,3 +130,95 @@ async def test_attempts_are_stored_with_the_record():
 
     assert [attempt["proxy"] for attempt in stored["attempts"]] == [P1, P2]
     assert stored["attempts"][0]["error_kind"] == "timeout" and stored["attempts"][1]["hops"] == 1
+
+
+PD_INFO = f'{{"success":true,"id":"abc12345","name":"image.png","mime_type":"image/png"}}'
+PD_FILE = "https://pixeldrain.com/u/abc12345"
+
+
+async def test_tls_failure_is_retried_but_not_blamed_on_proxy():
+    """Прокси подсовывает свой сертификат (поймано вживую на pixeldrain): повторить дёшево, штрафовать нельзя —
+    бывает и правда плохой сертификат у хоста."""
+    pool = hot_pool(1, 2)
+    resolver, transport = make_resolver(
+        pool,
+        by_proxy({"p1": lambda url: Response(url=url, error="CERTIFICATE_VERIFY_FAILED", error_kind="tls")}, default=media_page),
+    )
+
+    result = await resolver.resolve(URL)
+
+    assert summarize(result) == [(P1, "error", "tls"), (P2, "ok", "ok")] and result.status is Status.OK
+    assert (state_of(pool, 1).fail, state_of(pool, 1).hot, len(transport.calls)) == (0, True, 2)
+
+
+class ShortenerAdapter:
+    """Шортнер с кнопкой «продолжить»: цель извлечена из страницы, сама страница цели не запрашивалась."""
+
+    hosts = ("short.test",)
+
+    async def resolve(self, ctx, url):
+        resp = await ctx.step(url)
+        return await ctx.follow("https://pixeldrain.com/u/abc12345", source=url)
+
+
+async def test_shortener_hands_its_target_to_the_host_adapter():
+    """Шортнер → цель на pixeldrain: медиа даёт адаптер pixeldrain, вердикт приписан исходной ссылке."""
+    registry = Registry(SlapAdapter())
+    registry.add(ShortenerAdapter(), "short.test")
+    registry.add(PixeldrainAdapter(), "pixeldrain.com")
+    resolver, transport = make_resolver(
+        hot_pool(1), lambda proxy, url: page(url, "click to continue") if "short.test" in url else page(url, PD_INFO), registry=registry
+    )
+
+    result = await resolver.resolve("https://short.test/x1")
+
+    assert result.url == "https://short.test/x1" and result.status is Status.OK
+    assert result.final_url == PD_FILE and result.media[0].url == "https://pixeldrain.com/api/file/abc12345"
+    assert transport.calls == [("p1", "https://short.test/x1"), ("p1", "https://pixeldrain.com/api/file/abc12345/info")]
+    assert [(hop.method, hop.status) for hop in result.hops] == [("GET", 200), ("GET", 200)] and result.requests == 2
+    assert len(result.attempts) == 1  # обе просьбы — одна попытка через один прокси
+
+
+async def test_redirect_chain_landing_on_known_host_uses_its_adapter():
+    """Шортнер без своей логики отдаёт 302 на pixeldrain: страницу файла не качаем, идём сразу в API хоста."""
+    resolver, transport = make_resolver(
+        hot_pool(1), lambda proxy, url: Response(url=url, status=302, location=PD_FILE) if "short.test" in url else page(url, PD_INFO)
+    )
+    resolver._registry.add(PixeldrainAdapter(), "pixeldrain.com")
+
+    result = await resolver.resolve("https://short.test/x2")
+
+    assert result.status is Status.OK and result.final_url == PD_FILE
+    assert [url for _, url in transport.calls] == ["https://short.test/x2", "https://pixeldrain.com/api/file/abc12345/info"]
+
+
+async def test_handoff_depth_is_bounded():
+    class LoopAdapter:
+        hosts = ("loop.test",)
+
+        async def resolve(self, ctx, url):
+            return await ctx.follow(url + "/again", source=url)  # шортнер, ведущий сам в себя
+
+    resolver, _ = make_resolver(hot_pool(1), always(failure), registry=Registry(LoopAdapter()))
+
+    result = await resolver.resolve("https://loop.test/a")
+
+    assert (result.status, result.error_kind) == (Status.ERROR, "local") and "handoff limit" in result.error
+    assert result.url == "https://loop.test/a"
+
+
+async def test_post_step_is_logged_with_method():
+    class FormAdapter:
+        hosts = ()
+
+        async def resolve(self, ctx, url):
+            resp = await ctx.step(url)
+            await ctx.step("https://short.test/go/x", method="POST", data={"_token": "t1"}, headers={"Referer": url})
+            return page_verdict(url, resp)
+
+    resolver, transport = make_resolver(hot_pool(1), always(media_page), registry=Registry(FormAdapter()))
+
+    result = await resolver.resolve(URL)
+
+    assert transport.requests[1] == ("p1", "POST", "https://short.test/go/x", {"_token": "t1"})
+    assert [hop.method for hop in result.hops] == ["GET", "POST"] and result.requests == 2

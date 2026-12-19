@@ -1,7 +1,8 @@
-"""Общие фикстуры: локальный сайт-муляж и сборка конвейера напрямую (без прокси)."""
+"""Общие фикстуры: локальный сайт-муляж, сборка конвейера напрямую (без прокси), кассеты VCR."""
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import pytest
 from aiohttp import web
@@ -16,6 +17,7 @@ from trashcan_parser.core.transport import Transport
 from trashcan_parser.marker.marker import Marker
 from trashcan_parser.proxy.pool import DirectPool
 from trashcan_parser.storage.memory import MemorySink
+from trashcan_parser.vcr import Cassette
 
 CDN = "https://cdn.example.test"
 PAGE = f"""<html><head><meta property="og:image" content="{CDN}/pics/one.jpg">
@@ -133,3 +135,24 @@ async def build():
     yield make
     for transport in transports:
         await transport.close()
+
+
+CASSETTES = Path(__file__).parent / "cassettes"
+
+
+@pytest.fixture
+def cassette():
+    """Кассета VCR по имени файла: реальные ответы, воспроизведение без сети.
+
+    Непроигранные ответы — провал теста: адаптер перестал делать записанные запросы, кассета протухла.
+    """
+    opened: list[tuple[str, Cassette]] = []
+
+    def open_cassette(name: str) -> Cassette:
+        tape = Cassette.load(CASSETTES / f"{name}.json")
+        opened.append((name, tape))
+        return tape
+
+    yield open_cassette
+    for name, tape in opened:
+        assert not tape.unplayed(), f"кассета {name}: не проиграно {len(tape.unplayed())} ответов — адаптер их больше не запрашивает"

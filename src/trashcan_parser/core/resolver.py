@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Awaitable
 
 from yarl import URL
@@ -18,10 +18,10 @@ from .models import (
     KIND_ERROR,
     KIND_LOCAL,
     KIND_SERVER,
+    KIND_TLS,
     PROXY_FAULT_KINDS,
     Attempt,
     Hop,
-    Page,
     ResolveResult,
     Response,
     Status,
@@ -43,44 +43,70 @@ OUTCOME_BY_STATUS = {
     Status.BANNED: Outcome.BAN,
     Status.ERROR: Outcome.FAIL,
 }
+MAX_HANDOFFS = 5  # шортнер → шортнер → ... : передач цели другому хосту не бесконечно много
 
 
 @dataclass(slots=True)
 class ResolveContext:
-    """Инструменты адаптера: транспорт через выданный прокси и общий проход по цепочке."""
+    """Инструменты адаптера: транспорт через выданный прокси, лог хопов попытки, передача цели другому адаптеру."""
 
     transport: Transport
     proxy: Proxy | None
     max_hops: int
     max_bytes: int
+    registry: Registry
+    hops: list[Hop] = field(default_factory=list)  # каждый запрос попытки; Resolver отдаёт этот список в результат
+    depth: int = 0  # сколько раз цель уже передавалась другому хосту
 
-    def fetch(self, url: str) -> Awaitable[Response]:
-        return self.transport.fetch(self.proxy, url, max_bytes=self.max_bytes)
+    def fetch(self, url: str, *, method: str = "GET", data=None, headers: dict[str, str] | None = None) -> Awaitable[Response]:
+        return self.transport.fetch(self.proxy, url, max_bytes=self.max_bytes, method=method, data=data, headers=headers)
 
-    async def walk(self, url: str) -> Page:
+    async def step(self, url: str, *, method: str = "GET", data=None, headers: dict[str, str] | None = None) -> Response:
+        """Один запрос попытки: выполняется и попадает в лог хопов."""
+        resp = await self.fetch(url, method=method, data=data, headers=headers)
+        self.hops.append(Hop(resp.url, resp.status, resp.mime, resp.total_ms, method))
+        logger.debug("hop %02d %s %s -> %d %s %.0fms", len(self.hops), method, resp.url, resp.status, resp.mime or "-", resp.total_ms)
+        return resp
+
+    async def walk(self, url: str) -> Response:
         return await walk_chain(self, url)
 
+    async def follow(self, url: str, *, source: str) -> ResolveResult:
+        """Цель шортнера или редиректа — самостоятельная ссылка: её разбирает адаптер её хоста.
 
-async def walk_chain(ctx: ResolveContext, url: str) -> Page:
-    """Идёт по 3xx не дольше max_hops переходов. Стоп раньше, если ответ — уже медиа или сбой. Каждый хоп логируется."""
-    hops: list[Hop] = []
+        Возвращается вердикт по исходной ссылке source (media и final_url — от цели).
+        """
+        if self.depth >= MAX_HANDOFFS:
+            return ResolveResult(source, Status.ERROR, final_url=url, error=f"handoff limit {MAX_HANDOFFS}", error_kind=KIND_LOCAL)
+        inner = ResolveContext(
+            self.transport, self.proxy, self.max_hops, self.max_bytes, self.registry, hops=self.hops, depth=self.depth + 1
+        )
+        result = await self.registry.for_url(url).resolve(inner, url)
+        result.url = source
+        result.final_url = result.final_url or url
+        return result
+
+
+async def walk_chain(ctx: ResolveContext, url: str) -> Response:
+    """Идёт по 3xx не дольше max_hops переходов. Стоп раньше, если ответ — уже медиа, сбой или цель
+    лежит на хосте со своим адаптером (её разбирает он, страницу цели не качаем). Каждый хоп логируется."""
     current = url
     resp: Response | None = None
     for _ in range(ctx.max_hops + 1):  # max_hops переходов = max_hops + 1 запросов
-        resp = await ctx.fetch(current)
-        hops.append(Hop(resp.url, resp.status, resp.mime, resp.total_ms))
-        logger.debug("hop %02d %s -> %d %s %.0fms", len(hops), resp.url, resp.status, resp.mime or "-", resp.total_ms)
+        resp = await ctx.step(current)
         if not resp.ok or resp.is_media or resp.status not in REDIRECT_STATUSES or not resp.location:
-            return Page(resp, hops)
+            return resp
         try:
             current = str(URL(current).join(URL(resp.location, encoded=True)))
         except ValueError as exc:
             resp.error = f"bad redirect target: {exc}"[:300]
             resp.error_kind = KIND_LOCAL
-            return Page(resp, hops)
+            return resp
+        if ctx.registry.knows(current):
+            return resp  # отдаём сам 302: адрес цели — в resp.location
     resp.error = f"redirect chain exceeded {ctx.max_hops} hops"
     resp.error_kind = KIND_ERROR
-    return Page(resp, hops)
+    return resp
 
 
 def should_retry(result: ResolveResult, index: int, max_attempts: int) -> bool:
@@ -90,7 +116,9 @@ def should_retry(result: ResolveResult, index: int, max_attempts: int) -> bool:
     if result.status is Status.BANNED:
         return True
     if result.status is Status.ERROR:
-        return result.error_kind in PROXY_FAULT_KINDS or result.error_kind == KIND_SERVER
+        # tls — как правило прокси подсовывает свой сертификат (вживую поймано на pixeldrain): другому прокси
+        # повторить дёшево, а штрафовать за это пул нельзя — бывает и правда плохой сертификат у хоста
+        return result.error_kind in PROXY_FAULT_KINDS or result.error_kind in (KIND_SERVER, KIND_TLS)
     if result.status is Status.DEAD and result.error == EMPTY_PAGE:
         return index == 0  # пустую страницу подтверждаем вторым прокси — один раз
     return False
@@ -139,13 +167,15 @@ class Resolver:
 
     async def _attempt(self, url: str, scheme: str, proxy: Proxy | None) -> ResolveResult:
         adapter = self._registry.for_url(url)
-        ctx = ResolveContext(self._transport, proxy, self._max_hops, self._max_bytes)
+        ctx = ResolveContext(self._transport, proxy, self._max_hops, self._max_bytes, self._registry)
         started = time.perf_counter()
         try:
             result = await adapter.resolve(ctx, url)
         except Exception as exc:  # баг адаптера не должен валить миллионный прогон
             logger.warning("адаптер упал на %s: %r", url, exc)
             result = ResolveResult(url, Status.ERROR, error=f"{type(exc).__name__}: {exc}"[:300], error_kind=KIND_LOCAL)
+        result.hops = ctx.hops  # лог попытки ведёт контекст: адаптеру достаточно звать ctx.step / ctx.walk / ctx.follow
+        result.url = url
         result.proxy = proxy.endpoint if proxy is not None else None
         result.elapsed_ms = (time.perf_counter() - started) * 1000
 

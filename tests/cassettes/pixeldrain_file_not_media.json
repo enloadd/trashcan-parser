@@ -1,0 +1,19 @@
+{
+ "recorded_at": 1797707427.5809035,
+ "interactions": [
+  {
+   "request": {
+    "method": "GET",
+    "url": "https://pixeldrain.com/api/file/r3bqXm93/info",
+    "body": null
+   },
+   "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "location": null,
+    "truncated": false,
+    "body": "{\"success\":true,\"id\":\"r3bqXm93\",\"name\":\"Soul Languag Sghupu by DJGP December 2026.mp3\",\"size\":90461106,\"views\":25,\"bandwidth_used\":1756897817,\"bandwidth_used_paid\":0,\"downloads\":37,\"date_upload\":\"2026-12-16T22:37:03.44Z\",\"date_last_view\":\"2026-12-19T04:27:26.171Z\",\"mime_type\":\"audio/mpeg\",\"thumbnail_href\":\"/file/r3bqXm93/thumbnail\",\"hash_sha256\":\"173d256f31c713728118c37defd1cc3db5e176e72216a1b806edb5de4a2933db\",\"delete_after_date\":\"0001-01-01T00:00:00Z\",\"delete_after_downloads\":0,\"availability\":\"\",\"availability_message\":\"\",\"abuse_type\":\"\",\"abuse_reporter_name\":\"\",\"can_edit\":false,\"can_download\":true,\"show_ads\":true,\"allow_video_player\":true,\"download_speed_limit\":0}\n"
+   }
+  }
+ ]
+}

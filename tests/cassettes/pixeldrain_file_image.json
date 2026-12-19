@@ -1,0 +1,19 @@
+{
+ "recorded_at": 1797707396.7305415,
+ "interactions": [
+  {
+   "request": {
+    "method": "GET",
+    "url": "https://pixeldrain.com/api/file/dt92pNgf/info",
+    "body": null
+   },
+   "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "location": null,
+    "truncated": false,
+    "body": "{\"success\":true,\"id\":\"dt92pNgf\",\"name\":\"image.png\",\"size\":84708,\"views\":1687,\"bandwidth_used\":87426676,\"bandwidth_used_paid\":63737552,\"downloads\":1716,\"date_upload\":\"2021-08-25T12:34:53.514Z\",\"date_last_view\":\"2026-12-19T02:50:52.323Z\",\"mime_type\":\"image/png\",\"thumbnail_href\":\"/file/dt92pNgf/thumbnail\",\"hash_sha256\":\"6556aec9ab35df32082ee566d073ddea7aeb5448c44a75f9540021d155647096\",\"delete_after_date\":\"0001-01-01T00:00:00Z\",\"delete_after_downloads\":0,\"availability\":\"\",\"availability_message\":\"\",\"abuse_type\":\"\",\"abuse_reporter_name\":\"\",\"embed_domains\":[\"*\"],\"can_edit\":false,\"can_download\":true,\"show_ads\":false,\"allow_video_player\":true,\"download_speed_limit\":0}\n"
+   }
+  }
+ ]
+}

@@ -83,25 +83,20 @@ class Hop:
     status: int
     content_type: str
     ms: float
+    method: str = "GET"
 
     def to_dict(self) -> dict[str, Any]:
-        return {"url": self.url, "status": self.status, "content_type": self.content_type, "ms": round(self.ms, 1)}
-
-
-@dataclass(slots=True)
-class Page:
-    """Итог прохода по цепочке: финальный ответ и лог каждого хопа."""
-
-    response: Response
-    hops: list[Hop]
+        return {"method": self.method, "url": self.url, "status": self.status, "content_type": self.content_type, "ms": round(self.ms, 1)}
 
 
 @dataclass(frozen=True, slots=True)
 class MediaLink:
-    """Прямая ссылка на медиа. content_type заполнен, если тип известен из ответа (ссылка без расширения)."""
+    """Прямая ссылка на медиа. content_type заполнен, если тип известен из ответа (ссылка без расширения);
+    file_name — если хост сообщил имя файла, а из самой ссылки его не видно (/api/file/abc123)."""
 
     url: str
     content_type: str = ""
+    file_name: str | None = None
 
 
 @dataclass(slots=True)

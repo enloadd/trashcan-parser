@@ -1,0 +1,19 @@
+{
+ "recorded_at": 1797707507.2513394,
+ "interactions": [
+  {
+   "request": {
+    "method": "GET",
+    "url": "https://pixeldrain.com/api/list/siraykwZ",
+    "body": null
+   },
+   "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "location": null,
+    "truncated": false,
+    "body": "{\"success\":true,\"id\":\"siraykwZ\",\"title\":\"TÝR\",\"date_created\":\"2026-09-29T22:05:45.312Z\",\"file_count\":2,\"files\":[{\"detail_href\":\"/file/9i7cxg33/info\",\"description\":\"\",\"id\":\"9i7cxg33\",\"name\":\"FacebookMetalXMega.Týr - Cycle of Misery (Single, 2026).mp3\",\"size\":12480680,\"views\":68,\"bandwidth_used\":1279632676,\"bandwidth_used_paid\":32956752,\"downloads\":73,\"date_upload\":\"2026-09-29T22:04:19.613Z\",\"date_last_view\":\"2026-12-16T15:30:06.719Z\",\"mime_type\":\"audio/mpeg\",\"thumbnail_href\":\"/file/9i7cxg33/thumbnail\",\"hash_sha256\":\"deefd1ea160628552999e707bb6dc0f9f05ce1e560df932c63eda29f94c69244\",\"delete_after_date\":\"0001-01-01T00:00:00Z\",\"delete_after_downloads\":0,\"availability\":\"\",\"availability_message\":\"\",\"abuse_type\":\"\",\"abuse_reporter_name\":\"\",\"can_edit\":false,\"can_download\":true,\"show_ads\":true,\"allow_video_player\":false,\"download_speed_limit\":0},{\"detail_href\":\"/file/TBqYZgNf/info\",\"description\":\"\",\"id\":\"TBqYZgNf\",\"name\":\"FacebookMetalXMega.TÝR - Discografía (2002 - 2025) (Folk Metal).rar\",\"size\":2867650229,\"views\":175,\"bandwidth_used\":299983583722,\"bandwidth_used_paid\":5735300458,\"downloads\":139,\"date_upload\":\"2026-09-09T20:50:02.681Z\",\"date_last_view\":\"2026-12-16T15:53:21.553Z\",\"mime_type\":\"application/vnd.rar\",\"thumbnail_href\":\"/file/TBqYZgNf/thumbnail\",\"hash_sha256\":\"941a7814b7bda10b1eb342c3f95021419b3fc9f0a90d7c2cbee69dce5184ff9a\",\"delete_after_date\":\"0001-01-01T00:00:00Z\",\"delete_after_downloads\":0,\"availability\":\"\",\"availability_message\":\"\",\"abuse_type\":\"\",\"abuse_reporter_name\":\"\",\"can_edit\":false,\"can_download\":true,\"show_ads\":true,\"allow_video_player\":false,\"download_speed_limit\":0}],\"can_edit\":false}\n"
+   }
+  }
+ ]
+}

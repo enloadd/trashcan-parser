@@ -22,3 +22,7 @@ class Registry:
             if host == suffix or host.endswith("." + suffix):
                 return adapter
         return self._fallback
+
+    def knows(self, url: str) -> bool:
+        """У хоста есть свой адаптер, а не общий slap-mode."""
+        return self.for_url(url) is not self._fallback
